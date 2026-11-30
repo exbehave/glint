@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500&family=IBM+Plex+Mono:wght@400&display=swap">
-<script type="importmap">{ "imports": { "mediabunny": "/subs/lib/mediabunny.min.mjs" } }</script>
+<script type="importmap">{ "imports": { "mediabunny": "/subs/lib/mediabunny.min.js" } }</script>
 <style>
 :root {
   --bg: #08080a; --panel: #111114; --panel-hi: #19191d; --well: #040405;
@@ -83,8 +83,9 @@ a { color: var(--silver); }
     <p class="note">Timing moves every line earlier (−) or later (+), in case the subtitles were made for a slightly different cut of the movie.</p>
   </section>
 
-  <section class="card hide" id="run">
-    <button class="go" id="go">Burn subtitles</button>
+  <section class="card" id="run">
+    <p class="note" id="status">Choose the video and the subtitles above.</p>
+    <button class="go" id="go" disabled>Burn subtitles</button>
     <div class="hide" id="prog">
       <div class="bar"><i id="barI"></i></div>
       <div class="row" style="justify-content:space-between;margin-top:8px"><span class="mono" id="pct"></span><span class="mono" id="eta"></span></div>
@@ -99,10 +100,22 @@ a { color: var(--silver); }
   </section>
 </main>
 
+<script>
+window.addEventListener('error', function (e) {
+  var st = document.getElementById('status');
+  if (st && !window.SUBS_READY) st.innerHTML = '<span class="err">The page didn’t start: ' + (e.message || 'a script failed to load') + '</span>';
+}, true);
+setTimeout(function () {
+  if (window.SUBS_READY) return;
+  var st = document.getElementById('status');
+  if (st) st.innerHTML = '<span class="err">The page didn’t finish starting. Please use Chrome or Edge on a computer (an up-to-date version) and reload.</span>';
+}, 8000);
+</script>
 <script type="module">
 import * as MB from 'mediabunny';
 
 const $ = (id) => document.getElementById(id);
+window.SUBS_READY = true;
 const state = { file: null, input: null, vtrack: null, atrack: null, W: 0, H: 0, cues: [], cueIx: 0, size: 'm', lift: 6, shift: 0, conv: null };
 const canSaveToDisk = 'showSaveFilePicker' in window;
 $('saveNote').textContent = canSaveToDisk
@@ -230,18 +243,18 @@ function paintOverlay(ov, cues, W, H) {
 async function loadVideo(file) {
   showErr('');
   state.file = file; state.input?.dispose?.();
-  $('infoV').textContent = 'Reading…';
+  $('infoV').textContent = 'Reading…'; refresh();
   try {
     const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
     const v = await input.getPrimaryVideoTrack();
     if (!v) throw new Error('No video found in this file.');
     const a = await input.getPrimaryAudioTrack();
-    if (a && ['ac3', 'eac3'].includes(a.codec)) { const { registerAc3Decoder } = await import('/subs/lib/mediabunny-ac3.min.mjs'); registerAc3Decoder(); }
+    if (a && ['ac3', 'eac3'].includes(a.codec)) { const { registerAc3Decoder } = await import('/subs/lib/mediabunny-ac3.min.js'); registerAc3Decoder(); }
     if (!(await v.canDecode())) throw new Error(`This browser can’t read this video’s picture format (${v.codec || 'unknown'}). Try Chrome or Edge on a computer.`);
     let W = v.displayWidth, H = v.displayHeight;
     if (H > 1080) { W = Math.round(W * 1080 / H); H = 1080; }
     W -= W % 2; H -= H % 2;
-    const dur = await input.computeDuration();
+    const dur = (await input.getDurationFromMetadata().catch(() => null)) ?? (await input.computeDuration());
     Object.assign(state, { input, vtrack: v, atrack: a, W, H, dur });
     $('pickV').classList.add('done');
     $('infoV').textContent = `${file.name} · ${fmtT(dur)} · ${v.displayWidth}×${v.displayHeight} · ${fmtB(file.size)}` + (a ? '' : ' · no sound');
@@ -254,7 +267,10 @@ async function loadVideo(file) {
 }
 async function loadSubs(file) {
   showErr('');
-  const cues = parseSubs(decodeText(await file.arrayBuffer()), file.name);
+  $('infoS').textContent = 'Reading…';
+  let cues = [];
+  try { cues = parseSubs(decodeText(await file.arrayBuffer()), file.name); }
+  catch (e) { showErr('Couldn’t read the subtitle file: ' + (e.message || e)); }
   if (!cues.length) { showErr('Couldn’t find any subtitle lines in that file. Is it an SRT, VTT or ASS file?'); $('pickS').classList.remove('done'); state.cues = []; refresh(); return; }
   state.cues = cues; state.cueIx = Math.min(cues.length - 1, Math.floor(cues.length * 0.1));
   $('pickS').classList.add('done');
@@ -285,7 +301,13 @@ async function preview() {
 function refresh() {
   const ready = !!(state.input && state.cues.length);
   $('look').classList.toggle('hide', !ready);
-  $('run').classList.toggle('hide', !ready);
+  $('go').disabled = !ready;
+  const reading = /Reading/.test($('infoV').textContent + $('infoS').textContent);
+  $('status').textContent = ready ? 'Ready. Check the look above, then burn.'
+    : reading ? 'Reading your files…'
+    : !state.input && !state.cues.length ? 'Choose the video and the subtitles above.'
+    : !state.input ? (state.file ? 'The video didn’t load — see the message above.' : 'Now choose the video.')
+    : 'Now choose the subtitles.';
   if (ready) preview();
 }
 $('prev').onclick = () => { state.cueIx = Math.max(0, state.cueIx - 1); preview(); };
@@ -312,7 +334,7 @@ async function burn() {
   const vcodec = await MB.getFirstEncodableVideoCodec(['avc', 'hevc'], { width: W, height: H });
   if (!vcodec) { showErr('This browser can’t make MP4 video. Try Chrome or Edge on a computer.'); await writable?.abort(); return; }
   if (state.atrack && state.atrack.codec !== 'aac' && !(await MB.canEncodeAudio('aac'))) {
-    const { registerAacEncoder } = await import('/subs/lib/mediabunny-aac-encoder.min.mjs'); registerAacEncoder();
+    const { registerAacEncoder } = await import('/subs/lib/mediabunny-aac-encoder.min.js'); registerAacEncoder();
   }
   const frame = new OffscreenCanvas(W, H), fctx = frame.getContext('2d');
   const ov = makeOverlay(W, H);

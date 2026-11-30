@@ -6,3 +6,9 @@
 
 [context.production]
   command = "echo '/heartbreakers/* https://glint-heartbreakers.netlify.app/:splat 200!' > _redirects"
+
+# Subtitle page: make sure the media library is always served as JavaScript.
+[[headers]]
+  for = "/subs/lib/*"
+  [headers.values]
+    Content-Type = "text/javascript; charset=utf-8"
